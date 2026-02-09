@@ -1,0 +1,509 @@
+<div class="post-body post-content">
+<style>
+        form { margin-bottom: 25px; background: #fff; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); display: flex; align-items: center; gap: 10px;}
+        input[type="text"] { flex-grow: 1; padding: 10px 15px; border: 1px solid #ccc; border-radius: 5px; font-size: 1rem; }
+        button { padding: 10px 20px; background-color: #007bff; color: white; border: none; border-radius: 5px; cursor: pointer; font-size: 1rem; transition: background-color 0.2s ease; }
+        button:hover { background-color: #0056b3; }
+        #results, .widget .post-body li { margin-top: 10px; background: #fff; padding:10px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+  .widget .post-body li {list-style-type: none; padding:0;}
+  .widget .post-body li a {display:inline-block; width:100%; height:100%; padding:5px;}
+  .widget .post-body li a:hover {color:#fff; background:#5a7174;}
+        .result-item { margin-bottom: 15px; padding-bottom: 15px; border-bottom: 1px dotted #eee; display: flex; align-items: flex-start; gap: 15px; }
+        .result-item:last-child { border-bottom: none; margin-bottom: 0; padding-bottom: 0; }
+        .result-item a { color: #007bff; text-decoration: none; font-size: 1.1rem; font-weight: bold; margin-bottom: 5px; display: block; }
+        .result-item a:hover { text-decoration: underline; color: #0056b3; }
+        .result-description { font-size: 0.9rem; color: #555; line-height: 1.4; margin-bottom: 5px;}
+        .result-thumbnail { width: 80px!important; height: 80px!important; object-fit: cover!important; border-radius: 4px!important; flex-shrink: 0!important; background-color: #f0f0f0!important; }
+        .result-content { flex-grow: 1; }
+        .loading-message { text-align: center; color: #666; font-style: italic; }
+        .no-results { text-align: center; color: #666; }
+
+        /* Spinner Styles */
+        .spinner {
+            border: 4px solid rgba(0, 0, 0, 0.1);
+            width: 36px;
+            height: 36px;
+            border-radius: 50%;
+            border-left-color: #007bff;
+            animation: spin 1s ease infinite;
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            margin-top: -18px; /* Half of height */
+            margin-left: -18px; /* Half of width */
+            z-index: 10;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+        .hidden {
+            display: none !important;
+        }
+    </style>
+<form id="searchForm">
+<label for="searchInput" style="display:none;">Search Sitemap:</label>
+<input autofocus="" id="searchInput" placeholder="Search pages (e.g., fibonacci, renko)" type="text"/>
+<button type="submit">Search</button>
+</form>
+<div id="results">
+<p class="loading-message">Loading sitemap data...</p>
+<div class="spinner hidden" id="spinner"></div> </div>
+<script>
+        const SITEMAP_URL = '/sitemap-pages.xml'; // Relative URL for portability
+        const searchForm = document.getElementById('searchForm');
+        const searchInput = document.getElementById('searchInput');
+        const resultsDiv = document.getElementById('results');
+        const spinner = document.getElementById('spinner'); // Get spinner element
+
+        let sitemapData = []; // To store parsed sitemap entries (url)
+        let pageDetailsCache = {}; // Cache for meta description, thumbnail, and actual title
+
+        // Function to show/hide spinner
+        function showSpinner() {
+            spinner.classList.remove('hidden');
+            resultsDiv.style.minHeight = '100px'; // Ensure space for spinner
+            resultsDiv.innerHTML = ''; // Clear results when spinner is active
+        }
+
+        function hideSpinner() {
+            spinner.classList.add('hidden');
+            resultsDiv.style.minHeight = '50px'; // Reset min-height
+        }
+
+        // Function to fetch and parse a single page's HTML for title, description, thumbnail
+        async function fetchPageDetails(url) {
+            if (pageDetailsCache[url]) {
+                return pageDetailsCache[url]; // Return from cache if available
+            }
+
+            try {
+                const response = await fetch(url);
+                if (!response.ok) {
+                    console.warn(`Could not fetch details for ${url}: status ${response.status}`);
+                    return {}; // Return empty object on error
+                }
+                const htmlText = await response.text();
+                const parser = new DOMParser();
+                const doc = parser.parseFromString(htmlText, "text/html");
+
+                // Extract title
+                const titleElement = doc.querySelector("title");
+                const title = titleElement ? titleElement.textContent.trim() : '';
+
+                // Extract description
+                const descriptionMeta = doc.querySelector("meta[name='description']");
+                const description = descriptionMeta ? descriptionMeta.getAttribute('content') : '';
+
+                // Extract image_src
+                const imageSrcLink = doc.querySelector("link[rel='image_src']");
+                const thumbnail = imageSrcLink ? imageSrcLink.getAttribute('href') : '';
+
+                const details = { title, description, thumbnail }; // Store all details
+                pageDetailsCache[url] = details; // Cache the details
+                return details;
+
+            } catch (error) {
+                console.error(`Error fetching page details for ${url}:`, error);
+                return {};
+            }
+        }
+
+        // Function to fetch and parse the XML sitemap
+        async function fetchSitemap() {
+            showSpinner(); // Show spinner while loading sitemap data initially
+            try {
+                const response = await fetch(SITEMAP_URL);
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+                const xmlText = await response.text();
+                const parser = new DOMParser();
+                const xmlDoc = parser.parseFromString(xmlText, "text/xml");
+
+                const urls = xmlDoc.querySelectorAll('url');
+                sitemapData = Array.from(urls).map(urlElement => {
+                    const loc = urlElement.querySelector('loc')?.textContent;
+                    return { url: loc }; // Only store the URL here; title will be fetched later
+                }).filter(item => item.url);
+
+                console.log('Sitemap data loaded:', sitemapData);
+                hideSpinner(); // Hide spinner after sitemap loads
+                resultsDiv.innerHTML = '<p class="no-results">Enter a search term above or select one from the list below.</p>'; // Initial prompt
+
+            } catch (error) {
+                console.error('Error fetching or parsing sitemap:', error);
+                hideSpinner(); // Hide spinner on error
+                resultsDiv.innerHTML = `<p style="color: red;">Error initializing search engine.</p>`;
+            }
+        }
+
+        // Function to display results
+        async function displayResults(results) {
+            resultsDiv.innerHTML = ''; // Clear previous results
+            showSpinner(); // Show spinner while fetching individual page details
+
+            if (results.length === 0) {
+                hideSpinner(); // Hide spinner if no results
+                resultsDiv.innerHTML = '<p class="no-results">Could not find any. Please check the list below.</p>';
+                return;
+            }
+
+            const fragment = document.createDocumentFragment(); // Use a document fragment for better performance
+
+            // Using Promise.allSettled to fetch details concurrently
+            const detailPromises = results.map(item => fetchPageDetails(item.url));
+            const allDetails = await Promise.allSettled(detailPromises);
+
+            allDetails.forEach((resultPromise, index) => {
+                const item = results[index];
+                const pageDetails = resultPromise.status === 'fulfilled' ? resultPromise.value : {};
+
+                const resultItemDiv = document.createElement('div');
+                resultItemDiv.className = 'result-item';
+
+                // Thumbnail
+                if (pageDetails.thumbnail) {
+                    const img = document.createElement('img');
+                    img.src = pageDetails.thumbnail;
+                    img.alt = pageDetails.title || item.url; // Use actual title or URL as alt
+                    img.className = 'result-thumbnail';
+                    resultItemDiv.appendChild(img);
+                }
+
+                // Content (Title, Description)
+                const contentDiv = document.createElement('div');
+                contentDiv.className = 'result-content';
+
+                const a = document.createElement('a');
+                a.href = item.url;
+                a.textContent = pageDetails.title || item.url; // Use actual title, fallback to URL
+                a.target = "_blank";
+                contentDiv.appendChild(a);
+
+                if (pageDetails.description) {
+                    const pDescription = document.createElement('p');
+                    pDescription.className = 'result-description';
+                    pDescription.textContent = pageDetails.description;
+                    contentDiv.appendChild(pDescription);
+                }
+
+                resultItemDiv.appendChild(contentDiv);
+                fragment.appendChild(resultItemDiv);
+            });
+
+            hideSpinner(); // Hide spinner after all results are processed
+            resultsDiv.appendChild(fragment); // Append all results at once
+        }
+
+        // Debounce function (as before)
+        function debounce(func, delay) {
+            let timeout;
+            return function(...args) {
+                const context = this;
+                clearTimeout(timeout);
+                timeout = setTimeout(() => func.apply(context, args), delay);
+            };
+        }
+
+        // Search logic
+        const performSearch = () => {
+            const searchTerm = searchInput.value.toLowerCase().trim();
+
+            if (searchTerm.length < 2) {
+                resultsDiv.innerHTML = '<p class="no-results">Please enter at least 2 characters to search.</p>';
+                return;
+            }
+
+            // Filter by URL or (if cached) by title/description
+            const filteredResults = sitemapData.filter(item => {
+                const cachedDetails = pageDetailsCache[item.url];
+                if (cachedDetails) {
+                    return item.url.toLowerCase().includes(searchTerm) ||
+                           (cachedDetails.title && cachedDetails.title.toLowerCase().includes(searchTerm)) ||
+                           (cachedDetails.description && cachedDetails.description.toLowerCase().includes(searchTerm));
+                }
+                // If not cached, only search by URL for now.
+                // Details will be fetched when displayed.
+                return item.url.toLowerCase().includes(searchTerm);
+            });
+
+            displayResults(filteredResults);
+        };
+
+        // Event listeners
+        searchForm.addEventListener('submit', function(event) {
+            event.preventDefault();
+            performSearch();
+        });
+
+        searchInput.addEventListener('input', debounce(performSearch, 1000));
+
+        // Initialize by fetching the sitemap
+        fetchSitemap();
+    </script>
+<div id="latest-pages">
+<ul id="latest-pages-a">
+<li>Loading latest EA / Indi...</li>
+</ul>
+</div>
+<script>
+//<![CDATA[
+document.addEventListener('DOMContentLoaded', function() {
+  const sitemapUrl = '/sitemap-pages.xml';
+  const latestPagesList = document.getElementById('latest-pages');
+  const numberOfPagesToDisplay = 100;
+
+  fetch(sitemapUrl)
+    .then(response => {
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      return response.text();
+    })
+    .then(str => (new window.DOMParser()).parseFromString(str, "text/xml"))
+    .then(data => {
+      latestPagesList.innerHTML = '';
+      const urls = data.querySelectorAll('url');
+
+      if (urls.length === 0) {
+        latestPagesList.innerHTML = '<li>No pages found in sitemap.</li>';
+        return;
+      }
+
+      let pagesData = [];
+      urls.forEach(urlElement => {
+        const url = urlElement.querySelector('loc').textContent;
+        const lastmodElement = urlElement.querySelector('lastmod');
+        const lastmod = lastmodElement ? new Date(lastmodElement.textContent) : new Date(0);
+
+        // Case-insensitive check for "mt4" or "mt5"
+        const urlLower = url.toLowerCase();
+        if (!urlLower.includes('mt4') && !urlLower.includes('mt5')) {
+          return;
+        }
+
+        // Generate title
+        const pathParts = url.split('/');
+        let title = pathParts[pathParts.length - 1];
+        if (title.endsWith('.html')) {
+          title = title.replace('.html', '');
+        }
+        title = title.replace(/-/g, ' ').replace(/\b\w/g, char => char.toUpperCase());
+
+        pagesData.push({ url, lastmod, title });
+      });
+
+      pagesData.sort((a, b) => b.lastmod.getTime() - a.lastmod.getTime());
+      const pagesToDisplay = pagesData.slice(0, numberOfPagesToDisplay);
+
+      if (pagesToDisplay.length === 0) {
+        latestPagesList.innerHTML = '<li>No recent MT4 or MT5 pages found.</li>';
+        return;
+      }
+
+      pagesToDisplay.forEach(page => {
+        const listItem = document.createElement('li');
+        const link = document.createElement('a');
+        link.href = page.url;
+        link.textContent = page.title;
+
+        const dateSpan = document.createElement('span');
+        dateSpan.textContent = ` (${page.lastmod.toLocaleDateString()})`;
+        dateSpan.style.fontSize = '0.8em';
+        dateSpan.style.color = '#777';
+        dateSpan.style.display = 'none';
+
+        listItem.appendChild(link);
+        listItem.appendChild(dateSpan);
+        latestPagesList.appendChild(listItem);
+      });
+    })
+    .catch(error => {
+      console.error('Error fetching or parsing sitemap for latest pages:', error);
+      latestPagesList.innerHTML = '<li>Failed to load latest pages. Please try again later.</li>';
+    });
+});
+//]]>
+</script>
+<style>
+  #latest-pages-container {
+    padding: 15px;
+    border: 1px solid #ddd;
+    background-color: #f8f8f8;
+    margin-bottom: 20px;
+  width:90%;
+  }
+  #latest-pages-container h3 {
+    margin-top: 0;
+    color: #333;
+  }
+  #latest-pages-a {
+    list-style-type: none;
+    padding: 0;
+  }
+  #latest-pages-a li {
+    margin-bottom: 5px;
+  }
+  #latest-pages-a a {display:inline-block; text-transform:uppercase;
+  width:100%;
+    text-decoration: none;
+      padding: 5px 10px 5px 25px;
+  }
+  #latest-pages-a a:hover {
+    text-decoration: underline;
+  }
+</style>
+<script>
+//<![CDATA[
+document.addEventListener('DOMContentLoaded', function () {
+    // --- PART 1: Remove links to nonexistent anchors ---
+    const linkshDiv = document.querySelector('.linksh');
+    if (linkshDiv) {
+        const links = linkshDiv.querySelectorAll('a');
+        links.forEach(link => {
+            const href = link.getAttribute('href');
+            if (href && href.startsWith('#')) {
+                const targetId = href.substring(1);
+                const targetElement = document.getElementById(targetId);
+                if (!targetElement) {
+                    link.style.display = 'none';
+                }
+            }
+        });
+    }
+
+    // --- PART 2: Lazy-load YouTube iframe ---
+    const container = document.querySelector('.youtube-lazy');
+    if (!container) return;
+
+    const videoId = container.getAttribute('data-video-id');
+    const si = container.getAttribute('data-si');
+
+    function createIframe(src = null) {
+        if (container.querySelector("iframe")) return;
+
+        const iframe = document.createElement("iframe");
+        iframe.setAttribute("width", "560");
+        iframe.setAttribute("height", "315");
+        iframe.setAttribute("frameborder", "0");
+        iframe.setAttribute("allowfullscreen", "");
+        iframe.setAttribute("loading", "lazy");
+        iframe.setAttribute("title", "YouTube video player");
+        iframe.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+        iframe.setAttribute("allow", "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share");
+        iframe.setAttribute("name", "youtubeframe");
+        iframe.src = src || `https://www.youtube.com/embed/${videoId}?autoplay=1&si=${encodeURIComponent(si)}`;
+
+        container.innerHTML = "";
+        container.appendChild(iframe);
+    }
+
+    function scrollToIframeCenter() {
+        container.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+
+    // On thumbnail click
+    container.addEventListener("click", () => {
+        createIframe();
+        scrollToIframeCenter();
+    });
+
+    // On ▶️ link click
+    document.querySelectorAll('a[target="youtubeframe"]').forEach(link => {
+        link.addEventListener("click", (e) => {
+            const iframeExists = container.querySelector("iframe");
+            if (!iframeExists) {
+                e.preventDefault();
+                createIframe(link.href);
+                setTimeout(() => {
+                    window.open(link.href, "youtubeframe");
+                    scrollToIframeCenter();
+                }, 200);
+            } else {
+                scrollToIframeCenter();
+            }
+        });
+    });
+});
+//]]>
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Best MetaTrader EA / indicators",
+  "url": "https://www.robotfx.org/p/trading-tools.html",
+  "description": "Search Sitemap:                   Search                     Loading sitemap data...                          Loading latest EA / Indi...",
+  "operatingSystem": "MetaTrader 4, MetaTrader 5 (Windows, macOS, Linux with Wine/VM)",
+  "applicationCategory": "https://schema.org/FinanceApplication",
+  "applicationSuite": "MetaTrader",
+  
+    "screenshot": {
+      "@type": "ImageObject",
+      "url": "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEjp75CL5feBC7QYmLKNcIU4PU6_T5zv3w_qW7dPZ01x67l8enIpkXgNGhjTQ_91zTj9MaAaG2abP8_ccEUvxFlb8LAZ5b2s17mH9OO-y4qhShO7h2PfItjxXYU_eSQtI3M7G0qc2c22Sx_HWH9vvaqInwqmS-1IzeVauznK00gH2_oG85PsLRreoazmsXuh/s16000-e90/robotfx_forex_trading_tools.jpg"
+    },
+  
+  "publisher": {
+    "@type": "Organization",
+    "name": "RobotFX Team",
+    "logo": {
+      "@type": "ImageObject",
+      "url": "https://blogger.googleusercontent.com/img/a/AVvXsEjqDhYXLdZI2Hzi6vkQ2pnPz20A0rNyP3HTYoia8-RUD3170pCSfv77ACpX05KJt2iIgwDcm6N79AqUxzKoAFgIupT-XgEC9rzlwDH4hBMKDACgfLPjg2UaySbCEQUW9mZnMlHq_n0q4WC8juOoEAtodFyQcP_M0J9fxW3c3UUy6z7L9oYzcOgG-anlGA=s128-e365-rw"
+    }
+  },
+  "datePublished": "2025-07-20T09:48:00-07:00",
+  "dateModified": "2025-07-20T09:48:00-07:00",
+  "offers": {
+    "@type": "Offer",
+    "availability": "https://schema.org/InStock",
+    "price": "0",
+    "priceCurrency": "USD",
+    "url": "https://www.robotfx.org/p/trading-tools.html"
+  },
+  "aggregateRating": {
+    "@type": "AggregateRating",
+    "ratingValue": "5",
+    "reviewCount": "1"
+  },
+  "review": [
+    
+  ]
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "HowTo",
+  "name": "How to use Best MetaTrader EA / indicators",
+  "step": [
+    {
+      "@type": "HowToStep",
+      "name": "Functions",
+      "text": "Explore the core functions of the Best MetaTrader EA / indicators."
+    },
+    {
+      "@type": "HowToStep",
+      "name": "Charts",
+      "text": "Check the charts to see Best MetaTrader EA / indicators examples and understand how it works."
+    },
+    {
+      "@type": "HowToStep",
+      "name": "Settings",
+      "text": "Adjust the Best MetaTrader EA / indicators settings according to the instructions and your preferences."
+    },
+    {
+      "@type": "HowToStep",
+      "name": "Videos",
+      "text": "Watch tutorial videos for a better understanding of how Best MetaTrader EA / indicators works."
+    },
+    {
+      "@type": "HowToStep",
+      "name": "Download",
+      "text": "Download the Best MetaTrader EA / indicators and copy it in the MetaTrader folder."
+    }
+  ]
+}
+</script>
+</div>
